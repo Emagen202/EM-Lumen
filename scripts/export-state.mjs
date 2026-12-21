@@ -4,6 +4,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { live, tables, read, save, restore, snapshot } from '../server/state.js';
 
+const prior = await read('state/lumen-v1.gz'); if(prior) console.log('Prior state tables',Object.entries(JSON.parse(gunzipSync(prior.bytes))).map(([k,v])=>[k,v.length]));
 if (await read(live)) throw Error('Destination already initialized');
 if (!process.env.SESSION_SECRET) throw Error('SESSION_SECRET required');
 const sql = neon(process.env.DATABASE_URL);

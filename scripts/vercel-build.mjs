@@ -32,5 +32,5 @@ if (!has('SESSION_SECRET')) warn('SESSION_SECRET required for Blob state.');
 if (!has('OIDC_ISSUER') && !has('LOCAL_ADMIN_PASSWORD')) warn('No login method: set OIDC_ISSUER/OIDC_CLIENT_ID/OIDC_CLIENT_SECRET (Entra ID SSO) or LOCAL_ADMIN_PASSWORD.');
 if (!has('BASE_URL')) warn(`BASE_URL is not set — using https://${process.env.VERCEL_PROJECT_PRODUCTION_URL || '<production domain>'}. Set it to the fixed address once the domain is attached.`);
 if (!has('CRON_SECRET')) warn('CRON_SECRET is not set — the nightly housekeeping cron will be rejected (set any long random string).');
-if (process.env.LUMEN_IMPORT === 'once') await import('./export-state.mjs');
+if (process.env.LUMEN_VERIFY === 'yes') await import('./verify-state.mjs');
 if (process.env.LUMEN_TEST === 'once') await import('./check-state.mjs');

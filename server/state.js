@@ -5,7 +5,7 @@ import { sqliteAdapter, migrations } from './db.js';
 
 export const context = new AsyncLocalStorage();
 export const tables = ['schema_version','users','sessions','categories','slides','assets','screens','settings','publications','audit'];
-export const live = 'state/lumen-v1.gz';
+export const live = 'state/lumen-v2.gz';
 function options() {
   const token = process.env.STATE_BLOB_READ_WRITE_TOKEN;
   if (!token || token === process.env.BLOB_READ_WRITE_TOKEN) throw Error('Private storage required');
