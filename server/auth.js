@@ -1,3 +1,4 @@
+import { context } from './state.js';
 // Authentication: SSO via OpenID Connect (Microsoft Entra ID), break-glass local admin, DB-backed sessions.
 import crypto from 'node:crypto';
 import { config } from './config.js';
@@ -177,21 +178,29 @@ export async function oidcCallback(req, res, url) {
     const tok = await r.json().catch(() => ({}));
     if (!r.ok || !tok.id_token) throw new Error(`Token exchange failed: ${r.status} ${tok.error || ''} ${tok.error_description || ''}`);
     const claims = await verifyIdToken(tok.id_token, ctx.nonce);
-    const email = String(claims.email || claims.preferred_username || claims.upn || '').toLowerCase();
-    if (!email) throw new Error('No email claim');
-    if (config.allowedDomains.length && !config.allowedDomains.includes(email.split('@')[1])) {
-      await audit(email, 'login.denied', 'domain');
-      return redirect(res, '/login?error=domain');
-    }
-    const u = await upsertUser({ email, name: claims.name, provider: 'oidc', tokenRoles: claims.roles });
-    if (u.error) { await audit(email, 'login.denied', u.error); return redirect(res, `/login?error=${u.error}`); }
-    await createSession(res, req, u.id);
-    await audit(email, 'login', { provider: 'oidc', role: u.role });
-    redirect(res, ctx.next);
+    // Never exchange the single-use authorization code on a storage retry.
+    const finish = () => finishLogin(req, res, claims, ctx.next);
+    const store = context.getStore();
+    if (store) store.retryLogin = finish;
+    await finish();
   } catch (e) {
     log.error('[oidc] callback error', e.message);
     redirect(res, '/login?error=sso_failed');
   }
+}
+
+async function finishLogin(req, res, claims, next) {
+  const email = String(claims.email || claims.preferred_username || claims.upn || '').toLowerCase();
+  if (!email) throw new Error('No email claim');
+  if (config.allowedDomains.length && !config.allowedDomains.includes(email.split('@')[1])) {
+    await audit(email, 'login.denied', 'domain');
+    return redirect(res, '/login?error=domain');
+  }
+  const u = await upsertUser({ email, name: claims.name, provider: 'oidc', tokenRoles: claims.roles });
+  if (u.error) { await audit(email, 'login.denied', u.error); return redirect(res, `/login?error=${u.error}`); }
+  await createSession(res, req, u.id);
+  await audit(email, 'login', { provider: 'oidc', role: u.role });
+  redirect(res, next);
 }
 
 // ---------------- Local break-glass admin ----------------
@@ -228,6 +237,7 @@ export async function localLogin(req, res) {
 
 // ---------------- Login page ----------------
 const ERRORS = {
+  busy: ['לא ניתן לשמור את הכניסה. התחברו שוב באמצעות הכפתור למטה.', 'Could not save your session. Please sign in again below.'],
   sso_failed: ['ההתחברות דרך SSO נכשלה. נסו שוב.', 'SSO sign-in failed. Please try again.'],
   sso_disabled: ['SSO עדיין לא הוגדר במערכת.', 'SSO is not configured yet.'],
   state: ['פג תוקף בקשת ההתחברות. נסו שוב.', 'The sign-in request expired. Please try again.'],

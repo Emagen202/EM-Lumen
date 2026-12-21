@@ -81,16 +81,36 @@ export async function handleBlob(req,res,handler,path = live) {
     end(value){ body=value; }, get headersSent(){ return !!status; }
   };
   try {
-    await transaction(async ()=>{
-      await handler(req,pending);
-      if (!status) throw Error('Incomplete response');
-      return status < 400;
-    },path);
+    let retryLogin;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await transaction(async ()=>{
+          if (retryLogin) await retryLogin();
+          else await handler(req,pending);
+          if (!status) throw Error('Incomplete response');
+          if (status === 302 && !retryLogin) retryLogin = context.getStore().retryLogin;
+          return status < 400;
+        },path);
+        break;
+      } catch (e) {
+        if (!(e instanceof BlobPreconditionFailedError) || !retryLogin || attempt >= 5) throw e;
+        // Keep security headers and the OIDC cookie deletion, discard the uncommitted session.
+        const cookies = headers.get('Set-Cookie') || [];
+        headers.set('Set-Cookie', cookies.filter(c=>c.includes('Max-Age=0;') || c.endsWith('Max-Age=0')));
+        headers.delete('Location');
+        status = body = undefined;
+        await new Promise(resolve=>setTimeout(resolve, 25 * 2 ** attempt + Math.random()*50));
+      }
+    }
     res.writeHead(status,Object.fromEntries(headers));
     res.end(body);
   } catch(e) {
     const conflict = e instanceof BlobPreconditionFailedError;
-    console.error('[state]',e.name);
+    console.error('[state]',e.constructor.name);
+    if (conflict && req._path === '/auth/callback') {
+      res.writeHead(302, { Location:'/login?error=busy', 'Cache-Control':'no-store' });
+      return res.end();
+    }
     res.writeHead(conflict ? 409 : 503, {'Content-Type':'application/json','Cache-Control':'no-store'});
     res.end(JSON.stringify({error: conflict ? 'הנתונים השתנו. רעננו ונסו שוב.' : 'Storage unavailable'}));
   }

@@ -1,3 +1,6 @@
+import { context } from '../server/state.js';
+import { setCookie,redirect } from '../server/http.js';
+import { createSession,getUser } from '../server/auth.js';
 import { handler } from '../server/app.js';
 import {handleBlob,live,tables,restore,save,read,snapshot,transaction} from '../server/state.js';
 import { db } from '../server/db.js';
@@ -29,5 +32,37 @@ try {
   await handleBlob({method:'GET',url:'/healthz',headers:{}},res,handler,path);
   assert.equal(res.code,200);
   assert.equal(JSON.parse(res.body).db,'blob');
-  console.log('Private storage verification passed');
+  // Force a real ETag conflict after issuing a session cookie, before commit.
+  const request = {headers:{},socket:{},_path:'/auth/callback'};
+  let exchanges=0, writes=0;
+  const loginRes = {writeHead(code,h){this.code=code;this.headers=h;},end(){}};
+  await handleBlob(request,loginRes,async(req,out)=>{
+    exchanges++;
+    setCookie(out,'emtv_oidc','',{path:'/auth',maxAge:0});
+    const finish = async()=>{
+      writes++;
+      await db.run("INSERT INTO users(id,email,created_at) VALUES(1,'fixture@example.invalid',0)");
+      await createSession(out,req,1);
+      if(writes===1) await transaction(async()=>{
+        await db.run('UPDATE screens SET last_seen=1234');
+        return true;
+      },path);
+      redirect(out,'/admin/');
+    };
+    context.getStore().retryLogin=finish;
+    await finish();
+  },path);
+  assert.equal(loginRes.code,302);
+  assert.equal(exchanges,1);
+  assert.equal(writes,2);
+  const cookies=loginRes.headers['Set-Cookie'];
+  assert.equal(cookies.length,2);
+  assert(cookies[0].startsWith('emtv_oidc=;'));
+  await transaction(async()=>{
+    assert.equal((await db.get('SELECT last_seen FROM screens')).last_seen,1234);
+    assert.equal((await db.get('SELECT count(*) n FROM sessions')).n,1);
+    const user=await getUser({headers:{cookie:cookies[1].split(';')[0]}});
+    assert.equal(user.id,1);
+  },path);
+  console.log('SSO session conflict recovery passed');
 } finally { await del(result.url,{token:process.env.STATE_BLOB_READ_WRITE_TOKEN}); }
