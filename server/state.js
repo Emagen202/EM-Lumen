@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { get, put, BlobPreconditionFailedError } from '@vercel/blob';
+import { get, head, put, BlobPreconditionFailedError } from '@vercel/blob';
 import { sqliteAdapter, migrations } from './db.js';
 
 export const context = new AsyncLocalStorage();
@@ -20,6 +20,15 @@ export async function read(path = live) {
 }
 
 export async function save(path, bytes, etag) {
+  // Large responses may carry a weak HTTP ETag. If-Match requires the
+  // storage ETag for the *same* version we read, never an unrelated newer one.
+  if (etag?.startsWith('W/')) {
+    const metadata = await head(path, { token:options().token });
+    if (!metadata.etag || metadata.etag !== etag.slice(2)) {
+      throw new BlobPreconditionFailedError();
+    }
+    etag = metadata.etag;
+  }
   return put(path, bytes, {
     ...options(), contentType:'application/octet-stream', addRandomSuffix:false,
     allowOverwrite:!!etag, ...(etag ? { ifMatch:etag } : {})
