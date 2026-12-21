@@ -16,9 +16,7 @@ const list = (k) => env(k).split(',').map(s => s.trim().toLowerCase()).filter(Bo
 /** Running as a Vercel Function (serverless, read-only filesystem). */
 export const IS_VERCEL = Boolean(process.env.VERCEL);
 
-const databaseUrl = env('DATABASE_URL') || env('POSTGRES_URL') || env('NEON_DATABASE_URL');
-// Storage backends: "sqlite" + local files (on-prem) or "postgres" + Vercel Blob (cloud).
-const dbKind = env('DB_KIND') || (databaseUrl ? 'postgres' : 'sqlite');
+const dbKind = IS_VERCEL ? 'blob' : 'sqlite';
 const mediaKind = env('MEDIA_STORAGE') || (IS_VERCEL || env('BLOB_READ_WRITE_TOKEN') ? 'blob' : 'local');
 
 const dataDir = path.resolve(ROOT, env('DATA_DIR', './data'));
@@ -41,7 +39,6 @@ const baseUrl = (env('BASE_URL') || (vercelUrl ? `https://${vercelUrl}` : `http:
 export const config = {
   isVercel: IS_VERCEL,
   dbKind,
-  databaseUrl,
   mediaKind,
   baseUrl,
   secureCookies: baseUrl.startsWith('https://'),

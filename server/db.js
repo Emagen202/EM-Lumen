@@ -1,24 +1,14 @@
-// Database layer with two interchangeable backends:
-//   • SQLite (node:sqlite, built into Node) — on-prem installs
-//   • Postgres over HTTP (Neon serverless driver) — Vercel
-// All access is async. SQL is written with "?" placeholders; the Postgres adapter converts them to $1..$n.
+import { context } from './state.js';
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { log } from './log.js';
 
-// Columns that must come back as JS numbers (Postgres returns BIGINT / COUNT / SUM as strings).
-const NUMERIC = new Set(['id', 'user_id', 'category_id', 'sort', 'priority', 'is_default', 'manual_override', 'active', 'enabled', 'duration', 'use_video_length',
-  'width', 'height', 'size', 'created_at', 'updated_at', 'expires', 'last_seen', 'last_login', 'ts', 'version', 'v', 'n', 'e', 'm']);
-function normalize(rows) {
-  for (const r of rows) for (const k in r) if (NUMERIC.has(k) && typeof r[k] === 'string') r[k] = Number(r[k]);
-  return rows;
-}
 const clean = (params) => params.map(p => (p === undefined ? null : typeof p === 'boolean' ? (p ? 1 : 0) : p));
 
 // ------------------------------------------------------------------ SQLite adapter
-async function sqliteAdapter() {
+export async function sqliteAdapter(file = config.dbFile) {
   const { DatabaseSync } = await import('node:sqlite');
-  const d = new DatabaseSync(config.dbFile);
+  const d = new DatabaseSync(file);
   d.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   const stmtCache = new Map();
   const prep = (sql) => { let s = stmtCache.get(sql); if (!s) { s = d.prepare(sql); stmtCache.set(sql, s); } return s; };
@@ -40,30 +30,13 @@ async function sqliteAdapter() {
   };
 }
 
-// ------------------------------------------------------------------ Postgres (Neon HTTP) adapter
-async function postgresAdapter() {
-  if (!config.databaseUrl) throw new Error('DATABASE_URL is not set');
-  // Literal import so Vercel's file tracer bundles the driver (the env override is for tests only).
-  const mod = process.env.EMTV_NEON_MODULE ? await import(process.env.EMTV_NEON_MODULE) : await import('@neondatabase/serverless');
-  const sql = mod.neon(config.databaseUrl);
-  const toPg = (s) => { let i = 0; return s.replace(/\?/g, () => `$${++i}`); };
-  const rowsOf = (r) => (Array.isArray(r) ? r : r?.rows || []);
-  return {
-    dialect: 'postgres',
-    async all(s, params) { return normalize(rowsOf(await sql.query(toPg(s), clean(params)))); },
-    async run(s, params) { const rows = normalize(rowsOf(await sql.query(toPg(s), clean(params)))); return { rows }; },
-    async batch(stmts) { if (stmts.length) await sql.transaction(stmts.map(([s, p = []]) => sql.query(toPg(s), clean(p)))); },
-    async exec(s) { await sql.query(s, []); },
-  };
-}
-
 // ------------------------------------------------------------------ Schema
 const T = (dialect) => ({
   ID: dialect === 'postgres' ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT',
   BIG: dialect === 'postgres' ? 'BIGINT' : 'INTEGER',
   REAL: dialect === 'postgres' ? 'DOUBLE PRECISION' : 'REAL',
 });
-function migrations(dialect) {
+export function migrations(dialect) {
   const { ID, BIG, REAL } = T(dialect);
   return [
     // v1 — initial schema
@@ -100,11 +73,13 @@ let impl = null;
 let initPromise = null;
 
 export function initDb() {
+  if (context.getStore()) {
+    if (!config.sessionSecret) throw Error('SESSION_SECRET required');
+    return;
+  }
   if (!initPromise) initPromise = (async () => {
-    if (config.isVercel && config.dbKind !== 'postgres') {
-      throw new Error('No database configured: connect a Neon Postgres database to the Vercel project (DATABASE_URL).');
-    }
-    impl = config.dbKind === 'postgres' ? await postgresAdapter() : await sqliteAdapter();
+    if (config.isVercel) throw Error('Missing private state context');
+    impl = await sqliteAdapter();
     await migrate();
     await seed();
     if (!config.sessionSecret) config.sessionSecret = await persistentSecret();
@@ -113,7 +88,6 @@ export function initDb() {
   return initPromise;
 }
 
-const LOCK = (id) => ['SELECT pg_advisory_xact_lock(?)', [id]];
 
 async function migrate() {
   await impl.exec('CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)');
@@ -123,8 +97,6 @@ async function migrate() {
   const list = migrations(impl.dialect);
   while (v < list.length) {
     const stmts = list[v].map(s => [s, []]);
-    // Postgres: serialize concurrent cold starts with an advisory lock; the DDL is idempotent.
-    if (impl.dialect === 'postgres') stmts.unshift(LOCK(715101));
     stmts.push(['UPDATE schema_version SET v = ? WHERE v < ?', [v + 1, v + 1]]);
     await impl.batch(stmts);
     v++;
@@ -147,14 +119,12 @@ async function seed() {
     const stmts = rows.map(r => [`INSERT INTO categories (name_he, name_en, color, mode, priority, is_default, active, rules, sort, created_at, updated_at)
       SELECT ${[r[0], r[1], r[2], r[3], r[4], r[5], 1, r[6], r[7], now, now].map(lit).join(', ')}
       WHERE NOT EXISTS (SELECT 1 FROM categories WHERE name_he = ${lit(r[0])})`, []]);
-    if (impl.dialect === 'postgres') stmts.unshift(LOCK(715102));
     await impl.batch(stmts);
     log.info('[db] seeded default categories');
   }
   const scr = await impl.all('SELECT COUNT(*) n FROM screens', []);
   if (!Number(scr[0].n)) {
     const stmts = [[`INSERT INTO screens (name, key, created_at) SELECT ${lit('מסך כניסה / Lobby')}, ${lit(newScreenKey())}, ${now} WHERE NOT EXISTS (SELECT 1 FROM screens)`, []]];
-    if (impl.dialect === 'postgres') stmts.unshift(LOCK(715103));
     await impl.batch(stmts);
   }
 }
@@ -170,16 +140,17 @@ async function persistentSecret() {
 }
 
 // ------------------------------------------------------------------ Public API
+const current = () => context.getStore() || impl;
 export const db = {
-  get dialect() { return impl?.dialect; },
-  get raw() { return impl?.raw; },
-  all: (sql, ...params) => impl.all(sql, params),
-  get: async (sql, ...params) => (await impl.all(sql, params))[0],
-  run: (sql, ...params) => impl.run(sql, params),
+  get dialect() { return current()?.dialect; },
+  get raw() { return current()?.raw; },
+  all: (sql, ...params) => current().all(sql, params),
+  get: async (sql, ...params) => (await current().all(sql, params))[0],
+  run: (sql, ...params) => current().run(sql, params),
   /** Insert and return the new row's key column (default "id"). */
-  insert: async (sql, params, key = 'id') => { const r = await impl.run(`${sql} RETURNING ${key}`, params); return Number(r.rows[0][key]); },
+  insert: async (sql, params, key = 'id') => { const r = await current().run(`${sql} RETURNING ${key}`, params); return Number(r.rows[0][key]); },
   /** Run several write statements atomically: [[sql, params], ...] */
-  batch: (stmts) => impl.batch(stmts),
+  batch: (stmts) => current().batch(stmts),
 };
 
 export const DEFAULT_SETTINGS = {
@@ -236,7 +207,7 @@ export async function housekeeping() {
 
 /** Full JSON export of all tables (cloud backup download). */
 export async function exportAll() {
-  const out = { exportedAt: new Date().toISOString(), dialect: impl.dialect, tables: {} };
+  const out = { exportedAt: new Date().toISOString(), dialect: current().dialect, tables: {} };
   for (const t of ['users', 'categories', 'slides', 'assets', 'screens', 'settings', 'publications', 'audit']) {
     out.tables[t] = await db.all(`SELECT * FROM ${t}${t === 'settings' ? " WHERE key <> 'sessionSecret'" : ''}`);
   }

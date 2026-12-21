@@ -26,9 +26,11 @@ console.log(`[build] Blob client bundled → ${path.relative(root, out)} (${fs.s
 
 const warn = (m) => console.warn(`\n⚠️  [EM-Lumen] ${m}`);
 const has = (k) => Boolean(process.env[k]);
-if (!has('DATABASE_URL') && !has('POSTGRES_URL')) warn('DATABASE_URL is missing — connect a Neon Postgres database (Storage → Neon) to this project.');
+if (!has('STATE_BLOB_READ_WRITE_TOKEN')) warn('Connect private state Blob storage.');
 if (!has('BLOB_READ_WRITE_TOKEN')) warn('BLOB_READ_WRITE_TOKEN is missing — connect a PUBLIC Blob store and tick "Add a read-write token env var" (needed for browser uploads).');
-if (!has('SESSION_SECRET')) warn('SESSION_SECRET is not set — a secret will be generated and stored in the database. Setting it explicitly is recommended.');
+if (!has('SESSION_SECRET')) warn('SESSION_SECRET required for Blob state.');
 if (!has('OIDC_ISSUER') && !has('LOCAL_ADMIN_PASSWORD')) warn('No login method: set OIDC_ISSUER/OIDC_CLIENT_ID/OIDC_CLIENT_SECRET (Entra ID SSO) or LOCAL_ADMIN_PASSWORD.');
 if (!has('BASE_URL')) warn(`BASE_URL is not set — using https://${process.env.VERCEL_PROJECT_PRODUCTION_URL || '<production domain>'}. Set it to the fixed address once the domain is attached.`);
 if (!has('CRON_SECRET')) warn('CRON_SECRET is not set — the nightly housekeeping cron will be rejected (set any long random string).');
+if (process.env.LUMEN_IMPORT === 'once') await import('./export-state.mjs');
+if (process.env.LUMEN_TEST === 'once') await import('./check-state.mjs');

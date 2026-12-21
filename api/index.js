@@ -2,4 +2,5 @@
 // Static files (/admin, /player, /shared) are served by the Vercel CDN from /public.
 import { handler } from '../server/app.js';
 
-export default handler;
+import { handleBlob } from '../server/state.js';
+export default async function entry(req,res) { return handleBlob(req,res,handler); }

@@ -1,3 +1,4 @@
+import { context, dailyBackup } from './state.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -421,7 +422,10 @@ export function registerApi(r) {
     // Delete the file only when no other asset row points to it and no kept publication references it.
     const stillRef = await db.get('SELECT 1 x FROM assets WHERE filename = ?', a.filename);
     const inPub = await db.get('SELECT 1 x FROM publications WHERE manifest LIKE ? LIMIT 1', `%${a.filename}%`);
-    if (!stillRef && !inPub) await deleteMedia(a);
+    if (!stillRef && !inPub) {
+      if (context.getStore()) context.getStore().after.push(()=>deleteMedia(a));
+      else await deleteMedia(a);
+    }
     await audit(u.email, 'asset.delete', { id, name: a.name }); await markDirty();
     json(res, { ok: true });
   });
@@ -610,6 +614,7 @@ export function registerApi(r) {
   r.get('/api/cron/housekeeping', async (req, res) => {
     const auth = req.headers.authorization || '';
     if (!config.cronSecret || auth !== `Bearer ${config.cronSecret}`) throw new HttpError(401, 'Unauthorized');
+    await dailyBackup();
     await housekeeping();
     json(res, { ok: true });
   });
