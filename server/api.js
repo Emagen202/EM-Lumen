@@ -10,7 +10,7 @@ import { json, send, readJson, HttpError, clientIp, serveFile } from './http.js'
 import { getUser, requireRole, ROLE_LEVEL } from './auth.js';
 import { buildManifest, publish, playerManifest, rowToAsset, rowToCategory, rowToSlide, playerSettings } from './manifest.js';
 import { holidayList, holidaysForManifest } from './holidays.js';
-import { isBlob, isBlobUrl, deleteMedia, handleBlobUpload } from './storage.js';
+import { displayUrl, isBlob, isBlobUrl, deleteMedia, handleBlobUpload } from './storage.js';
 import { log } from './log.js';
 import { kioskInstaller, kioskInstallerFilename } from './kiosk.js';
 
@@ -181,6 +181,10 @@ export function registerApi(r) {
   r.get('/api/player/:key/manifest', async (req, res, { params }) => {
     const s = await screenByKey(params.key);
     const m = await playerManifest(s);
+    // Publications created before the migration contain absolute media URLs.
+    for (const item of [...Object.values(m.assets || {}), ...(m.fonts || [])]) {
+      if (item?.url) item.url = displayUrl(item.url);
+    }
     const serverTime = m.serverTime; delete m.serverTime;
     const body = JSON.stringify(m);
     const etag = `"${crypto.createHash('sha1').update(body).digest('base64url')}"`;

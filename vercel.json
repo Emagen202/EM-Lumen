@@ -26,6 +26,7 @@
     }
   ],
   "rewrites": [
+    { "source": "/lumen-media/:path*", "destination": "https://frufs1vsjsjezx1h.public.blob.vercel-storage.com/:path*" },
     {
       "source": "/player/:key((?!index\\.html$|player\\.js$|player\\.css$|sw\\.js$)[^/]+)",
       "destination": "/player/index.html"

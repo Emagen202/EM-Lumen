@@ -93,6 +93,6 @@ self.addEventListener('fetch', (e) => {
   const p = url.pathname;
   if (req.mode === 'navigate' && p.startsWith('/player/')) { e.respondWith(networkFirst(req, '/player/index.html')); return; }
   if (SHELL.includes(p)) { e.respondWith(networkFirst(req, p)); return; }
-  if (p.startsWith('/media/')) { e.respondWith(media(req)); return; }
+  if (p.startsWith('/media/') || p.startsWith('/lumen-media/')) { e.respondWith(media(req)); return; }
   if (/^\/api\/player\/[^/]+\/manifest$/.test(p)) { e.respondWith(manifest(req)); return; }
 });

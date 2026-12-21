@@ -17,9 +17,15 @@ async function blobClient() {
 
 export const isBlob = () => config.mediaKind === 'blob';
 
+// Serve the project's public media through the same CDN origin as the player.
+export function displayUrl(url) {
+  const base = 'https://frufs1vsjsjezx1h.public.blob.vercel-storage.com/';
+  return config.isVercel && url?.startsWith(base) ? '/lumen-media/' + url.slice(base.length) : url;
+}
+
 /** Public URL a browser uses to fetch the asset. */
 export function assetUrl(a) {
-  if (a.url) return a.url;                // Vercel Blob: absolute public URL
+  if (a.url) return displayUrl(a.url);
   return `/media/${a.filename}`;          // local file served by this server
 }
 
